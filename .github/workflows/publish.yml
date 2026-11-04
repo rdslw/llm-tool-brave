@@ -10,8 +10,36 @@ permissions:
   id-token: write
 
 jobs:
+  # Release events take no tag filter, so any tag name triggers this workflow.
+  # Fail early unless tag is vX.Y.Z and equals "v" + pyproject version;
+  # otherwise a missed version bump fails only at upload, after all tests.
+  tag-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # GITHUB_REF_NAME, not ${{ }} interpolation: no script injection via tag.
+      - name: Check tag matches pyproject version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::warning::Not a tag ref ($GITHUB_REF_NAME): tag check skipped, version $version"
+            exit 0
+          fi
+          if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not vX.Y.Z"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pyproject version $version"
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches pyproject version $version"
+
   test:
     runs-on: ubuntu-latest
+    needs: [tag-check]
     # Test the built wheel, not the source tree, so packaging bugs (file
     # missing from the wheel) surface before publish. Job-wide: a plain
     # `uv run` silently reinstalls the project as editable otherwise.
@@ -43,6 +71,7 @@ jobs:
   # Same as: test.yml test-lowest, on the built wheel.
   test-lowest:
     runs-on: ubuntu-latest
+    needs: [tag-check]
     env:
       UV_NO_EDITABLE: "1"
       UV_RESOLUTION: lowest-direct

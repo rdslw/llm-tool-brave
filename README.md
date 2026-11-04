@@ -207,20 +207,25 @@ keeps brand-new package releases out of every resolution as a supply-chain guard
 
 Release:
 
-1. Update `version` in `pyproject.toml`. PyPI versions are immutable.
+1. Update `version` in `pyproject.toml` (`X.Y.Z`, no `v`). PyPI versions are immutable.
 2. Run `uv sync --all-groups`, `uv run pytest`, and `uv build`.
 3. Commit, tag, push, then create a GitHub release from that tag.
 
+Git tags, GitHub releases, and release commit messages use `vX.Y.Z`:
+
 ```bash
 git add pyproject.toml
-git commit -m "Release 0.1.0"
-git tag -a 0.1.0 -m "Release 0.1.0"
+git commit -m "Release v0.11.0"
+git tag -a v0.11.0 -m "Release v0.11.0"
 git push origin master
-git push origin 0.1.0
+git push origin v0.11.0
+gh release create v0.11.0 --title v0.11.0 --generate-notes
 ```
 
-The release event triggers `Publish to PyPI`. `workflow_dispatch` is available for
-manual publishing, but normal versions should publish from release tags.
+The release event triggers `Publish to PyPI`. Its first job, `tag-check`, fails the
+run before any test unless the tag is `vX.Y.Z` and equals `v` + the `pyproject.toml`
+version. `workflow_dispatch` is available for manual publishing, but normal versions
+should publish from release tags; dispatched from a branch, the tag check is skipped.
 
 Post-publish smoke test:
 
