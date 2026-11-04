@@ -25,7 +25,7 @@ jobs:
       # we want the full answer to "which Python versions break?"
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v5
@@ -42,6 +42,36 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --all-groups
+
+      - name: Run tests
+        run: uv run pytest
+
+  # Floor check: direct deps (llm, pytest) at their declared minimums. Catches
+  # the plugin using an llm API the floor (llm>=0.32.1) lacks; newest-only CI can't.
+  test-lowest:
+    runs-on: ubuntu-latest
+    env:
+      # Job-wide: a plain `uv run` silently re-resolves to newest otherwise.
+      UV_RESOLUTION: lowest-direct
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Show resolved llm
+        run: uv pip show llm
 
       - name: Run tests
         run: uv run pytest

@@ -2,8 +2,8 @@
 
 * llm 0.32 follow-ups. 0.10.0 made the plugin 0.32-compatible (Brave_ tool
   prefix for llm -c continuation, api_key scrubbed from persisted toolbox
-  config) while keeping llm>=0.27. Three optional 0.32-era features remain;
-  the first two would force bumping to llm>=0.32:
+  config); 0.11.0 raised the floor to llm>=0.32.1 and Python>=3.11. Three
+  optional 0.32-era features remain; the current floor allows all three:
   - PauseChain (llm>=0.32): raise llm.PauseChain from expensive/slow tools for
     human approval before the request is sent - e.g. answers() with
     enable_research=True burns a pricier Answers-plan query and can run for two
@@ -15,6 +15,9 @@
   - prepare() lifecycle hook (llm>=0.31) - analyze first whether it is worth it:
     could fail fast on a missing API key before the model burns a turn, but it
     runs even for llm tools listings, which currently work without any key.
+    NB: llm<0.37 runs prepare() once per method of a multi-method toolbox
+    (9 runs for Brave("all")); llm 0.37 runs it once per instance (llm#1761).
+    So prepare() must be idempotent, or the plugin must require llm>=0.37.
 
 * Based on llm-tool-brave create llm-tool-bx which will simply use 'bx' CLI tool instead of http api
   - plan to be defined...

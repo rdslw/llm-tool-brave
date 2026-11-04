@@ -12,9 +12,14 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Test the built wheel, not the source tree, so packaging bugs (file
+    # missing from the wheel) surface before publish. Job-wide: a plain
+    # `uv run` silently reinstalls the project as editable otherwise.
+    env:
+      UV_NO_EDITABLE: "1"
     strategy:
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v5
@@ -29,17 +34,44 @@ jobs:
         with:
           enable-cache: true
 
-      # --no-editable: test the built wheel, not the source tree, so
-      # packaging bugs (file missing from the wheel) surface before publish.
       - name: Install dependencies
-        run: uv sync --all-groups --no-editable
+        run: uv sync --all-groups
+
+      - name: Run tests
+        run: uv run pytest
+
+  # Same as: test.yml test-lowest, on the built wheel.
+  test-lowest:
+    runs-on: ubuntu-latest
+    env:
+      UV_NO_EDITABLE: "1"
+      UV_RESOLUTION: lowest-direct
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --all-groups
+
+      - name: Show resolved llm
+        run: uv pip show llm
 
       - name: Run tests
         run: uv run pytest
 
   publish:
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, test-lowest]
     environment: pypi
 
     steps:

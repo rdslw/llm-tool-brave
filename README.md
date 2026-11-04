@@ -195,12 +195,13 @@ tools = [Brave("context,web,news", country="PL", search_lang="pl")]
 uv build
 ```
 
-Publishing uses `.github/workflows/publish.yml`: full Python test matrix, `uv build`,
-then PyPI Trusted Publishing. Before the first release, configure PyPI for repository
+Publishing uses `.github/workflows/publish.yml`: full Python test matrix and a
+lowest-direct check of the `llm` floor, both on the built wheel, then `uv build`
+and PyPI Trusted Publishing. Before the first release, configure PyPI for repository
 `rdslw/llm-tool-brave`, workflow `publish.yml`, environment `pypi`.
 
 `uv.lock` is intentionally not committed: this is a library, so the lockfile never
-ships to users, and unlocked CI resolves fresh against `llm>=0.27` — an early
+ships to users, and unlocked CI resolves fresh against `llm>=0.32.1` — an early
 warning when a new `llm` release breaks the plugin. `[tool.uv] exclude-newer`
 keeps brand-new package releases out of every resolution as a supply-chain guard.
 
