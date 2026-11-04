@@ -419,39 +419,23 @@ class Brave(llm.Toolbox):
         # and replays it to rebuild the toolbox for continued conversations
         # (llm -c). Never let a key travel that path: continued conversations
         # re-resolve it through the _api_key() lookup chain instead.
-        config = getattr(self, "_config", None)
-        if isinstance(config, dict) and config.get("api_key"):
-            config["api_key"] = None
+        if self._config.get("api_key"):
+            self._config["api_key"] = None
 
     def tools(self) -> Iterable[llm.Tool]:
-        # Overridden vs. llm.Toolbox.tools() only to filter by self._enabled_tools.
-        # Tool names must keep the default "Brave_" class-name prefix: llm 0.32
-        # derives the toolbox name from tool_name.split("_")[0] when it logs and
-        # later rebuilds this toolbox for continued conversations (llm -c).
-        # _blocked and _extra_tools are llm.Toolbox internals; tolerate their absence.
-        blocked = getattr(self, "_blocked", ())
+        # Same as: llm.Toolbox.tools(), plus the self._enabled_tools filter.
+        # Keep its "<ClassName>_" prefix ("Brave_"): llm 0.32+ derives the
+        # toolbox name from tool_name.split("_")[0] when it logs and later
+        # rebuilds this toolbox for continued conversations (llm -c).
         for name in dir(self):
-            if name.startswith("_") or name in blocked:
+            if name.startswith("_") or name in self._blocked:
                 continue
             attr = getattr(self, name)
             if callable(attr) and name in self._enabled_tools:
-                tool = llm.Tool.function(attr, name=f"Brave_{name}")
+                tool = llm.Tool.function(attr, name=f"{self.__class__.__name__}_{name}")
                 tool.plugin = getattr(self, "plugin", None)
                 yield tool
-        # Preserve the base class extension point for add_tool().
-        yield from getattr(self, "_extra_tools", ())
-
-    @classmethod
-    def method_tools(cls) -> list[llm.Tool]:
-        tools: list[llm.Tool] = []
-        blocked = getattr(cls, "_blocked", ())
-        for name in dir(cls):
-            if name.startswith("_") or name in blocked:
-                continue
-            method = getattr(cls, name)
-            if callable(method):
-                tools.append(llm.Tool.function(method, name=f"Brave_{name}"))
-        return tools
+        yield from self._extra_tools
 
     def _api_key(self) -> str:
         # Documented lookup order: explicit key, alias brave, alias brave-search,
