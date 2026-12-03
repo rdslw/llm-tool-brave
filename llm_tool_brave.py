@@ -311,10 +311,9 @@ class Brave(llm.Toolbox):
     def __init__(
         self,
         tools: Optional[str] = None,
-        api_key: Optional[str] = None,
+        *,
         timeout: float = 30.0,
         base_url: str = BASE_URL,
-        *,
         country: Optional[str] = "US",
         search_lang: Optional[str] = "en",
         safesearch: Literal["off", "moderate", "strict"] = "moderate",
@@ -346,9 +345,6 @@ class Brave(llm.Toolbox):
         Args:
             tools: Comma-separated tools to expose. Defaults to context only. Use
                 "all" for every method, or e.g. "context,web,news".
-            api_key: brave Search API key or an llm key alias. If omitted, this
-                reads llm keys named brave or brave-search, then
-                BRAVE_SEARCH_API_KEY.
             timeout: HTTP timeout in seconds.
             base_url: Base URL for tests or compatible gateways.
             country: Search country for all tools.
@@ -386,7 +382,6 @@ class Brave(llm.Toolbox):
         ):
             _validate_context_limit(name, value)
         self._enabled_tools = enabled
-        self._explicit_api_key = api_key
         self.timeout = timeout
         self.base_url = base_url.rstrip("/")
         # Settings are stored with a leading underscore so they never collide with
@@ -415,22 +410,6 @@ class Brave(llm.Toolbox):
             "X-Loc-Postal-Code": postal_code,
         }
 
-    # llm.Toolbox records constructor arguments in self._config; llm 0.32+
-    # persists that config to the logs database and replays it to rebuild the
-    # toolbox for continued conversations (llm -c). Never let a key travel that
-    # path: continued conversations re-resolve it through the _api_key() lookup
-    # chain instead. Scrub in the setter, not in __init__: llm <=0.37 assigns
-    # _config before __init__ runs, llm 0.38+ after it.
-    @property
-    def _config(self) -> dict[str, Any]:
-        return self.__dict__.get("_scrubbed_config", {})
-
-    @_config.setter
-    def _config(self, value: dict[str, Any]) -> None:
-        if value.get("api_key"):
-            value = {**value, "api_key": None}
-        self.__dict__["_scrubbed_config"] = value
-
     def tools(self) -> Iterable[llm.Tool]:
         # Same as: llm.Toolbox.tools(), plus the self._enabled_tools filter.
         # Keep its "<ClassName>_" prefix ("Brave_"): llm 0.32+ derives the
@@ -447,10 +426,10 @@ class Brave(llm.Toolbox):
         yield from self._extra_tools
 
     def _api_key(self) -> str:
-        # Documented lookup order: explicit key, alias brave, alias brave-search,
-        # then the env var. Checking env per alias call would let it shadow brave-search.
+        # Documented lookup order: alias brave, alias brave-search, then the env
+        # var. Checking env per alias call would let it shadow brave-search.
         for alias in ("brave", "brave-search"):
-            key = llm.get_key(input=self._explicit_api_key, alias=alias)
+            key = llm.get_key(alias=alias)
             if key:
                 return key
         key = llm.get_key(env="BRAVE_SEARCH_API_KEY")

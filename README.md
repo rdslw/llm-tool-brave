@@ -57,15 +57,14 @@ llm keys set brave
 
 Lookup order: stored key alias `brave`, `brave-search`, then env BRAVE_SEARCH_API_KEY.
 
-Avoid raw API keys in toolbox constructor arguments such as
-`-T 'Brave(api_key="...")'`. This is not the standard llm plugin approach
-(key-requiring plugins resolve keys via `llm keys` or env vars), and llm 0.32+
-persists toolbox constructor arguments to the logs database and replays them
-when continuing conversations with `llm -c`. As a safety net this plugin scrubs
-`api_key` from that persisted config, which means a conversation started with a
-raw constructor key can only be continued if the key is also available via
-`llm keys` or BRAVE_SEARCH_API_KEY. The `api_key` argument remains supported
-for the Python API and tests.
+The key is not a toolbox argument, also not in the Python API: llm 0.32+ writes
+toolbox constructor arguments to the logs database. `Brave(api_key="...")` is
+refused with an error. Versions up to 0.11.1 had this argument; 0.11.0 and
+earlier with llm 0.38 wrote its value to the logs database (table
+`tool_instances`). Replace a key that was used that way.
+
+`llm -c` cannot continue a conversation that a version up to 0.11.1 logged:
+its logged config contains `api_key`. Start a new conversation.
 
 ## Usage
 

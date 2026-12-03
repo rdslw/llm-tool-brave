@@ -8,9 +8,18 @@ import llm
 import pytest
 import sqlite_utils
 from llm.migrations import migrate
+from llm.utils import instantiate_from_spec
 
 import llm_tool_brave
 from llm_tool_brave import Brave, BraveError, _make_goggles
+
+
+@pytest.fixture(autouse=True)
+def isolated_keys(monkeypatch, tmp_path):
+    # Never use the real key of the developer: empty llm keys, fixed env key.
+    monkeypatch.setenv("LLM_USER_PATH", str(tmp_path))
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
+    return tmp_path
 
 
 class FakeResponse:
@@ -28,14 +37,12 @@ class FakeResponse:
         return json.dumps(self.payload).encode("utf-8")
 
 
-def test_default_toolbox_exposes_context_only(monkeypatch):
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
+def test_default_toolbox_exposes_context_only():
     names = [tool.name for tool in Brave().tools()]
     assert names == ["Brave_context"]
 
 
-def test_toolbox_can_expose_selected_tools(monkeypatch):
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
+def test_toolbox_can_expose_selected_tools():
     names = sorted(tool.name for tool in Brave("context,web,news").tools())
     assert names == ["Brave_context", "Brave_news", "Brave_web"]
 
@@ -62,7 +69,7 @@ def test_context_posts_expected_body_and_headers(monkeypatch):
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
     result = Brave(
-        api_key="test-key", timeout=7, max_urls=5, lat=52.23, long=21.01
+        timeout=7, max_urls=5, lat=52.23, long=21.01
     ).context(
         "rust axum middleware",
         max_tokens=4096,
@@ -92,7 +99,7 @@ def test_context_posts_sensible_default_budget(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key").context("python pathlib")
+    result = Brave().context("python pathlib")
 
     assert result == {"grounding": {"generic": []}, "sources": {}}
     assert seen["body"]["count"] == 20
@@ -103,8 +110,7 @@ def test_context_posts_sensible_default_budget(monkeypatch):
     assert seen["body"]["maximum_number_of_snippets_per_url"] == 50
 
 
-def test_context_tool_schema_stays_slim(monkeypatch):
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
+def test_context_tool_schema_stays_slim():
     tool = next(iter(Brave().tools()))
     assert set(tool.input_schema["properties"]) == {
         "query",
@@ -127,7 +133,6 @@ def test_constructor_settings_flow_into_requests(monkeypatch):
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
     Brave(
-        api_key="test-key",
         country="PL",
         search_lang="pl",
         spellcheck=False,
@@ -142,25 +147,35 @@ def test_constructor_settings_flow_into_requests(monkeypatch):
 
 def test_constructor_rejects_invalid_context_limits():
     with pytest.raises(BraveError):
-        Brave(api_key="test-key", max_tokens_per_url=100)
+        Brave(max_tokens_per_url=100)
 
 
-def test_spellcheck_setting_does_not_shadow_spellcheck_tool(monkeypatch):
-    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
+def test_spellcheck_setting_does_not_shadow_spellcheck_tool():
     names = [tool.name for tool in Brave("spellcheck", spellcheck=False).tools()]
     assert names == ["Brave_spellcheck"]
 
 
-def test_api_key_is_scrubbed_from_persisted_toolbox_config(monkeypatch):
-    # llm.Toolbox captures constructor arguments in _config; llm 0.32+ writes
-    # that to the logs database and replays it on `llm -c`. Raw keys must not
-    # survive into it, while other settings must, so continuation still works.
-    toolbox = Brave("context,web", api_key="BSA-secret", country="PL")
-    assert toolbox._config["api_key"] is None
+def test_persisted_config_has_no_api_key():
+    # llm writes each constructor argument to the logs database and replays it
+    # on `llm -c`, so the key is not a constructor argument.
+    toolbox = Brave("context,web", country="PL")
+    assert "api_key" not in toolbox._config
     assert toolbox._config["tools"] == "context,web"
     assert toolbox._config["country"] == "PL"
-    # The key itself still works for requests via the explicit-key path.
-    assert toolbox._explicit_api_key == "BSA-secret"
+
+
+def test_api_key_argument_is_refused():
+    with pytest.raises(TypeError, match="api_key"):
+        Brave(api_key="BSA-secret")
+    with pytest.raises(TypeError, match="api_key"):
+        instantiate_from_spec({"Brave": Brave}, 'Brave({"api_key": "BSA-secret"})')
+    # OLD: api_key was the second positional parameter; it must not bind to timeout.
+    with pytest.raises(TypeError):
+        Brave("context", "BSA-secret")
+    # Accepted break: a config logged by <=0.11.1 holds "api_key": null, so
+    # `llm -c` cannot rebuild the toolbox for such a conversation.
+    with pytest.raises(TypeError, match="api_key"):
+        instantiate_from_spec({"Brave": Brave}, 'Brave({"tools": "context", "api_key": null})')
 
 
 class ToolCallingModel(llm.Model):
@@ -194,12 +209,13 @@ def test_api_key_never_reaches_llm_logs_database(monkeypatch):
     db = sqlite_utils.Database(memory=True)
     migrate(db)
 
-    toolbox = Brave("context,web", api_key="BSA-secret", country="PL")
+    monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "BSA-secret")
+    toolbox = Brave("context,web", country="PL")
     chain = ToolCallingModel().chain("Find uv release notes.", tools=[toolbox])
     assert chain.text() == "done"
     chain.log_to_db(db)
 
-    # The tool ran with the explicit key ...
+    # The tool ran with the key ...
     assert seen["headers"]["X-subscription-token"] == "BSA-secret"
     dump = "\n".join(db.conn.iterdump())
     # ... the toolbox config was persisted (else this test proves nothing) ...
@@ -214,7 +230,7 @@ def test_context_rejects_invalid_budget_before_request(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key").context("python pathlib", max_tokens=999)
+    result = Brave().context("python pathlib", max_tokens=999)
 
     assert result == {"error": "max_tokens must be from 1024 to 32768."}
 
@@ -246,7 +262,7 @@ def test_context_wraps_untrusted_snippets(monkeypatch):
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(llm_tool_brave.secrets, "token_hex", lambda size: "abc123")
 
-    result = Brave(api_key="test-key").context("prompt injection test")
+    result = Brave().context("prompt injection test")
     snippet = result["grounding"]["generic"][0]["snippets"][0]
     source_snippet = result["sources"]["https://example.com"]["snippet"]
 
@@ -280,7 +296,7 @@ def test_web_wraps_descriptions_without_wrapping_metadata(monkeypatch):
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(llm_tool_brave.secrets, "token_hex", lambda size: "def456")
 
-    result = Brave("web", api_key="test-key").web("docs")
+    result = Brave("web").web("docs")
     web_result = result["web"]["results"][0]
 
     assert result["security_notice"] == llm_tool_brave.UNTRUSTED_CONTENT_NOTICE
@@ -301,7 +317,7 @@ def test_get_endpoint_encodes_booleans(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key", rich=True).suggest("albert", count=3)
+    result = Brave(rich=True).suggest("albert", count=3)
 
     assert result == {"results": []}
     parsed = urllib.parse.urlparse(seen["url"])
@@ -321,7 +337,7 @@ def test_request_sends_accept_encoding_gzip(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    Brave(api_key="test-key").suggest("albert")
+    Brave().suggest("albert")
 
     assert seen["headers"]["Accept-encoding"] == "gzip"
 
@@ -344,7 +360,7 @@ def test_gzip_encoded_response_is_decoded(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key").suggest("albert")
+    result = Brave().suggest("albert")
 
     assert result == {"results": ["ok"]}
 
@@ -375,7 +391,7 @@ def test_streaming_answers_are_collected(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave("answers", api_key="test-key").answers("say hello", enable_citations=True)
+    result = Brave("answers").answers("say hello", enable_citations=True)
 
     assert "Hello world" in result["content"]
     assert result["content"].startswith("<<<BRAVE_UNTRUSTED_CONTENT")
@@ -394,7 +410,7 @@ def test_non_streaming_answers_wrap_content_and_keep_timeout(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave("answers", api_key="test-key").answers("capital of France")
+    result = Brave("answers").answers("capital of France")
 
     assert seen["body"]["stream"] is False
     assert seen["timeout"] == 30.0
@@ -413,7 +429,7 @@ def test_research_answers_extend_timeout_beyond_research_seconds(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    Brave("answers", api_key="test-key").answers("deep dive", enable_research=True)
+    Brave("answers").answers("deep dive", enable_research=True)
 
     assert seen["timeout"] == 130.0
 
@@ -430,7 +446,7 @@ def test_http_error_returns_structured_error(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key").context("python pathlib")
+    result = Brave().context("python pathlib")
 
     assert result == {
         "error": "brave API HTTP 429: Too Many Requests",
@@ -451,7 +467,7 @@ def test_gzipped_http_error_body_is_decoded(monkeypatch):
 
     monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
 
-    result = Brave(api_key="test-key").context("python pathlib")
+    result = Brave().context("python pathlib")
 
     assert result["body"] == {"message": "slow down"}
 
@@ -462,12 +478,16 @@ def test_unknown_tool_names_are_rejected():
     assert "bogus" in str(excinfo.value)
 
 
-def test_api_key_env_fallback_and_missing_key(monkeypatch, tmp_path):
-    monkeypatch.setenv("LLM_USER_PATH", str(tmp_path))
+def test_key_lookup_order(monkeypatch, isolated_keys):
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY")
+    with pytest.raises(BraveError):
+        Brave()._api_key()
 
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "env-key")
     assert Brave()._api_key() == "env-key"
 
-    monkeypatch.delenv("BRAVE_SEARCH_API_KEY")
-    with pytest.raises(BraveError):
-        Brave()._api_key()
+    keys = isolated_keys / "keys.json"
+    keys.write_text(json.dumps({"brave-search": "second-key"}))
+    assert Brave()._api_key() == "second-key"
+    keys.write_text(json.dumps({"brave": "first-key", "brave-search": "second-key"}))
+    assert Brave()._api_key() == "first-key"
