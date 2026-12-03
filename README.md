@@ -190,43 +190,54 @@ tools = [Brave("context,web,news", country="PL", search_lang="pl")]
 
 ## Build And Release
 
+`uv.lock` is not committed: CI resolves fresh, so a new `llm` release that
+breaks the plugin fails CI. `[tool.uv] exclude-newer` is a supply-chain guard.
+
+CI (`test.yml`) tests the built wheel on Python 3.11-3.15 (newest
+dependencies) and on 3.11 with the lowest direct ones (`llm` 0.32.1), also
+monthly. A pushed annotated tag `vX.Y.Z` starts `publish.yml`:
+
+1. `tag-check`: annotated tag `vX.Y.Z`, subject `release: vX.Y.Z` plus notes,
+   equal to `v` + the `pyproject.toml` version, commit on `master`.
+2. Tests: the CI jobs.
+3. `publish`: `uv build`, wheel name check, PyPI Trusted Publishing.
+4. `release`: GitHub release by the workflow token; notes = tag message body.
+
+No local `gh` or write token: never run `gh release create`. Do not rename
+`publish.yml` or environment `pypi` (PyPI trusted publisher), and keep the
+release job there: a workflow-token release starts no other workflow.
+
+On a bump request an agent does steps 2-4, shows the notes for approval, and
+pushes only on an explicit request.
+
+1. Push the feature and fix commits; CI must pass.
+2. Test the newest allowed dependencies and build:
+   `uv lock --upgrade`, `uv run pytest`, `uv build`.
+3. Write `notes.md` (agent: `$TMPDIR/release-notes-vX.Y.Z.md`) from `git log`
+   and `git diff` since the previous tag: `release: vX.Y.Z`, blank line, then
+   Markdown: Breaking changes, Features, Fixes, Other, Commits
+   (`- subject (hash)`), `.../compare/vPREV...vX.Y.Z`; omit empty sections.
+4. Set `version` in `pyproject.toml` (PyPI versions are immutable), commit
+   only that file, tag (the default cleanup removes `#` lines):
+
+   ```bash
+   git add pyproject.toml
+   git commit -m "bump: v0.13.0"
+   git tag -a v0.13.0 --cleanup=verbatim -F notes.md
+   ```
+5. `git push --follow-tags` (YubiKey touch): branch plus new annotated tags;
+   `tag-check` refuses lightweight tags.
+
+Failure before the PyPI upload: keep the notes, delete the tag, fix, tag again:
+
 ```bash
-uv build
+git tag -l --format='%(contents)' v0.13.0 > notes.md
+git push origin :refs/tags/v0.13.0
+git tag -d v0.13.0
 ```
 
-Publishing uses `.github/workflows/publish.yml`: full Python test matrix and a
-lowest-direct check of the `llm` floor, both on the built wheel, then `uv build`
-and PyPI Trusted Publishing. Before the first release, configure PyPI for repository
-`rdslw/llm-tool-brave`, workflow `publish.yml`, environment `pypi`.
-
-`uv.lock` is intentionally not committed: this is a library, so the lockfile never
-ships to users, and unlocked CI resolves fresh against `llm>=0.32.1` — an early
-warning when a new `llm` release breaks the plugin. `[tool.uv] exclude-newer`
-keeps brand-new package releases out of every resolution as a supply-chain guard.
-
-Release:
-
-1. Update `version` in `pyproject.toml` (`X.Y.Z`, no `v`). PyPI versions are immutable.
-2. Run `uv sync --all-groups`, `uv run pytest`, and `uv build`.
-3. Commit, tag, push, then create a GitHub release from that tag.
-
-Git tags, GitHub releases, and release commit messages use `vX.Y.Z`:
-
-```bash
-git add pyproject.toml
-git commit -m "Release v0.11.0"
-git tag -a v0.11.0 -m "Release v0.11.0"
-git push origin master
-git push origin v0.11.0
-gh release create v0.11.0 --title v0.11.0 --generate-notes
-```
-
-The release event triggers `Publish to PyPI`. Its first job, `tag-check`, fails the
-run before any test unless the tag is `vX.Y.Z` and equals `v` + the `pyproject.toml`
-version. `workflow_dispatch` is available for manual publishing, but normal versions
-should publish from release tags; dispatched from a branch, the tag check is skipped.
-
-Post-publish smoke test:
+Only `release` failed: re-run that job. Wrong published notes: edit the
+release on GitHub. Smoke test:
 
 ```bash
 uvx --from llm llm install llm-tool-brave
