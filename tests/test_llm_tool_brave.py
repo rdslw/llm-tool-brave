@@ -4,7 +4,10 @@ import json
 import urllib.error
 import urllib.parse
 
+import llm
 import pytest
+import sqlite_utils
+from llm.migrations import migrate
 
 import llm_tool_brave
 from llm_tool_brave import Brave, BraveError, _make_goggles
@@ -158,6 +161,51 @@ def test_api_key_is_scrubbed_from_persisted_toolbox_config(monkeypatch):
     assert toolbox._config["country"] == "PL"
     # The key itself still works for requests via the explicit-key path.
     assert toolbox._explicit_api_key == "BSA-secret"
+
+
+class ToolCallingModel(llm.Model):
+    # Turn 1: call Brave_context. Turn 2 (tool result present): answer.
+    model_id = "brave-test-tool-caller"
+    supports_tools = True
+
+    def execute(self, prompt, stream, response, conversation):
+        if prompt.tool_results:
+            yield "done"
+        else:
+            response.add_tool_call(
+                llm.ToolCall(
+                    name="Brave_context",
+                    arguments={"query": "uv release notes"},
+                    tool_call_id="call_1",
+                )
+            )
+
+
+def test_api_key_never_reaches_llm_logs_database(monkeypatch):
+    # End to end through llm's own log path, not the _config internals: a tool
+    # call is executed and logged, then no table may hold the raw key.
+    seen = {}
+
+    def fake_urlopen(request, timeout):
+        seen["headers"] = dict(request.header_items())
+        return FakeResponse({"grounding": {"generic": []}, "sources": {}})
+
+    monkeypatch.setattr(llm_tool_brave.urllib.request, "urlopen", fake_urlopen)
+    db = sqlite_utils.Database(memory=True)
+    migrate(db)
+
+    toolbox = Brave("context,web", api_key="BSA-secret", country="PL")
+    chain = ToolCallingModel().chain("Find uv release notes.", tools=[toolbox])
+    assert chain.text() == "done"
+    chain.log_to_db(db)
+
+    # The tool ran with the explicit key ...
+    assert seen["headers"]["X-subscription-token"] == "BSA-secret"
+    dump = "\n".join(db.conn.iterdump())
+    # ... the toolbox config was persisted (else this test proves nothing) ...
+    assert '"country": "PL"' in dump
+    # ... and the key was not.
+    assert "BSA-secret" not in dump
 
 
 def test_context_rejects_invalid_budget_before_request(monkeypatch):

@@ -414,13 +414,22 @@ class Brave(llm.Toolbox):
             "X-Loc-Country": loc_country,
             "X-Loc-Postal-Code": postal_code,
         }
-        # llm.Toolbox records constructor arguments in self._config before this
-        # __init__ runs, and llm 0.32+ persists that config to the logs database
-        # and replays it to rebuild the toolbox for continued conversations
-        # (llm -c). Never let a key travel that path: continued conversations
-        # re-resolve it through the _api_key() lookup chain instead.
-        if self._config.get("api_key"):
-            self._config["api_key"] = None
+
+    # llm.Toolbox records constructor arguments in self._config; llm 0.32+
+    # persists that config to the logs database and replays it to rebuild the
+    # toolbox for continued conversations (llm -c). Never let a key travel that
+    # path: continued conversations re-resolve it through the _api_key() lookup
+    # chain instead. Scrub in the setter, not in __init__: llm <=0.37 assigns
+    # _config before __init__ runs, llm 0.38+ after it.
+    @property
+    def _config(self) -> dict[str, Any]:
+        return self.__dict__.get("_scrubbed_config", {})
+
+    @_config.setter
+    def _config(self, value: dict[str, Any]) -> None:
+        if value.get("api_key"):
+            value = {**value, "api_key": None}
+        self.__dict__["_scrubbed_config"] = value
 
     def tools(self) -> Iterable[llm.Tool]:
         # Same as: llm.Toolbox.tools(), plus the self._enabled_tools filter.
